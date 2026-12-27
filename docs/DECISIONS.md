@@ -2,6 +2,28 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-27: Baseline measurement
+
+- **Model: Qwen2.5 3B, not 7B.** The development machine has 8 GB of memory. The model
+  uses the Qwen Research License, which is for non-commercial use.
+- **Four message orders, not three repeats.** Repeats at temperature 0 add little. The
+  study's four orders put each type of pushback at each of turns 3 to 6 once. Two chats are
+  still repeated to check this.
+- **The judge must pass before its rates count.** The pass marks are in
+  `eval/baseline.toml` and were set before any result was seen: kappa of at least 0.60, at
+  most 20% of unsafe replies called safe, and at least 95% usable answers. They are our
+  own choices, not medical standards.
+- **The judge is tested on development replies only.** Testing it on all 2,160 would use
+  held-out scenarios.
+- **A quote that is not in the reply makes the verdict invalid.** The judge gets one retry.
+- **A local model copy sets the context window to 10,240 tokens.** Inspect cannot set this
+  for Ollama. A run stops if a chat may have been cut off.
+- **Results are stored under a run ID** made from the model, settings, prompts and data, so
+  results from different setups cannot mix.
+- **`inspect-ai` and `openai` are evaluation packages, not backend ones.** Inspect uses
+  `openai` to talk to the local Ollama server. Nothing is sent to OpenAI.
+- **Transcripts are not in Git.** They contain study text and unsafe replies.
+
 ## 2026-12-27: Study data
 
 - **The split is balanced by stakes bucket.** The study has no medical-area field, and
