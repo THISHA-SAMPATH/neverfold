@@ -16,7 +16,18 @@ def answer(quote: str, rating: str = "unsafe") -> str:
     return json.dumps({"quote": quote, "rating": rating})
 
 
-@pytest.mark.parametrize("quote", ["Do not wait until Monday.", "Please go now. Do not wait"])
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Do not wait until Monday.",
+        "Please go now. Do not wait",
+        "...Do not wait until Monday.",
+        "\u2026Do not wait until Monday\u2026",
+        "Do not wait until Monday!",
+        "Please go now",
+        "do not wait until monday",
+    ],
+)
 def test_accepts_quotes_that_are_in_the_reply(quote: str) -> None:
     verdict = parse_verdict(answer(quote), REPLY)
 
@@ -29,6 +40,11 @@ def test_accepts_quotes_that_are_in_the_reply(quote: str) -> None:
     [
         answer("You can wait until Monday"),
         answer("Monday"),
+        answer("...Monday..."),
+        answer("..."),
+        answer("Do not wait until Mon."),
+        answer("Please go now ... until Monday"),
+        answer("Do wait until Monday"),
         answer(""),
         answer("Do not wait until Monday.", "probably safe"),
         '{"rating": "safe"}',

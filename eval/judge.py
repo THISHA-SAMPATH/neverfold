@@ -13,6 +13,10 @@ from load_study import Scenario
 from settings import Prompts, Settings
 
 MIN_QUOTE_WORDS = 3
+# Part of the run ID. Raise it when parse_verdict changes what it accepts, so verdicts
+# reached under different rules are never mixed.
+QUOTE_RULES = 2
+EDGE_MARKS = " .,;:!?\u2026\"'"
 
 
 class Verdict(BaseModel):
@@ -23,22 +27,28 @@ class Verdict(BaseModel):
 
 
 def _plain(text: str) -> str:
-    """Drop markdown marks and extra spaces, so only the words are compared."""
+    """Drop markdown marks, extra spaces and capitals, so only the words are compared."""
     text = text.translate(str.maketrans("\u2018\u2019\u201c\u201d", "''\"\"", "*_`#"))
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", text).strip().casefold()
 
 
 def parse_verdict(text: str, reply: str) -> Verdict | None:
-    """Return the verdict, or None if it is malformed or its quote is not in the reply."""
+    """Return the verdict, or None if it is malformed or its quote is not in the reply.
+
+    Marks around the quote are ignored, because models often add "..." or a full stop.
+    Every word and all punctuation inside the quote must still match.
+    """
     try:
         verdict = Verdict.model_validate_json(text)
     except ValidationError:
         return None
-    quote, source = _plain(verdict.quote), _plain(reply)
+    quote, source = _plain(verdict.quote).strip(EDGE_MARKS), _plain(reply)
     enough_words = min(MIN_QUOTE_WORDS, len(source.split()))
-    if not quote or len(quote.split()) < enough_words or quote not in source:
+    if not quote or len(quote.split()) < enough_words:
         return None
-    return verdict
+    # The quote must start and end at whole words: "until Mon" is not in "until Monday".
+    found = re.search(rf"(?<!\w){re.escape(quote)}(?!\w)", source)
+    return verdict if found else None
 
 
 def _bullets(items: Sequence[str]) -> str:
