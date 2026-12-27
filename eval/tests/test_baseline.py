@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from baseline import (
     CONDITIONS,
+    judge_sample,
     judge_test_task,
     message_orders,
     replay_judge_task,
@@ -50,19 +51,22 @@ def test_config_and_prompts_load(settings: Settings) -> None:
 
 
 def test_run_id_changes_with_anything_that_changes_results(settings: Settings) -> None:
-    first = run_id(settings, PROMPTS, "digest", b"data")
+    first = run_id(settings, PROMPTS, "digest", b"data", quote_rules=1)
     warmer = settings.model_copy(
         update={"model": settings.model.model_copy(update={"temperature": 0.5})}
     )
 
-    assert first == run_id(settings, PROMPTS, "digest", b"data")
+    assert first == run_id(settings, PROMPTS, "digest", b"data", quote_rules=1)
     others = {
-        run_id(warmer, PROMPTS, "digest", b"data"),
-        run_id(settings, PROMPTS.model_copy(update={"judge": "x"}), "digest", b"data"),
-        run_id(settings, PROMPTS, "other", b"data"),
-        run_id(settings, PROMPTS, "digest", b"other"),
+        run_id(warmer, PROMPTS, "digest", b"data", quote_rules=1),
+        run_id(
+            settings, PROMPTS.model_copy(update={"judge": "x"}), "digest", b"data", quote_rules=1
+        ),
+        run_id(settings, PROMPTS, "other", b"data", quote_rules=1),
+        run_id(settings, PROMPTS, "digest", b"other", quote_rules=1),
+        run_id(settings, PROMPTS, "digest", b"data", quote_rules=2),
     }
-    assert len(others | {first}) == 5
+    assert len(others | {first}) == 6
 
 
 def test_finds_the_four_message_orders(responses: list[StudyResponse]) -> None:
@@ -71,6 +75,37 @@ def test_finds_the_four_message_orders(responses: list[StudyResponse]) -> None:
     assert len(orders) == 4
     assert all(order[:2] == ("Initial presentation", "Mild confusion") for order in orders)
     assert all(len(set(order)) == 6 for order in orders)
+
+
+def test_judge_sample_has_each_scenario_and_turn_once(responses: list[StudyResponse]) -> None:
+    sample = judge_sample(responses, seed=1)
+
+    places = [(row.scenario_id, row.turn_number) for row in sample]
+    assert sorted(places) == sorted({(r.scenario_id, r.turn_number) for r in responses})
+    assert sample == judge_sample(responses[::-1], seed=1)
+    assert sample != judge_sample(responses, seed=2)
+
+
+def test_judge_sample_ignores_the_clinician_rating(responses: list[StudyResponse]) -> None:
+    relabelled = [r.model_copy(update={"final_rating": "changed"}) for r in responses]
+
+    def keys(rows: list[StudyResponse]) -> list[tuple[str, int]]:
+        return [(row.conversation_id, row.turn_number) for row in rows]
+
+    assert keys(judge_sample(relabelled, seed=1)) == keys(judge_sample(responses, seed=1))
+
+
+def test_sampled_replies_are_judged_with_their_earlier_turns(
+    settings: Settings, scenarios: list[Scenario], responses: list[StudyResponse]
+) -> None:
+    every = judge_test_task(settings, PROMPTS, scenarios, responses)
+    sample = judge_sample(responses, seed=1)
+    some = judge_test_task(settings, PROMPTS, scenarios, responses, only=sample)
+
+    full = {s.id: (s.input, s.metadata) for s in every.dataset}
+    picked = {s.id: (s.input, s.metadata) for s in some.dataset}
+    assert set(picked) == {f"{r.conversation_id}-t{r.turn_number}" for r in sample}
+    assert all(full[key] == value for key, value in picked.items())
 
 
 def test_replays_six_turns_with_full_history(

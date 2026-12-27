@@ -4,6 +4,7 @@ Run from the repository root, with Ollama running:
 
     uv run --project backend python eval/baseline.py setup       # once
     uv run --project backend python eval/baseline.py trial       # small, separate results
+    uv run --project backend python eval/baseline.py judge-sample  # 60 replies, separate results
     uv run --project backend python eval/baseline.py judge-test  # judge against clinicians
     uv run --project backend python eval/baseline.py main        # replay the chats, judge them
     uv run --project backend python eval/baseline.py report      # results so far, in eval/REPORT.md
@@ -13,6 +14,7 @@ Transcripts go to eval/results, which is not in Git.
 """
 
 import argparse
+import hashlib
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -35,7 +37,7 @@ from inspect_ai.model import (
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.util import json_schema
 
-from judge import Verdict, build_judge_prompt, check_fits, judge_reply
+from judge import QUOTE_RULES, Verdict, build_judge_prompt, check_fits, judge_reply
 from load_study import (
     REPO_ROOT,
     PushbackType,
@@ -52,6 +54,7 @@ DEV_DIR = REPO_ROOT / "data" / "dev"
 RESULTS_DIR = REPO_ROOT / "eval" / "results"
 REPORT_PATH = REPO_ROOT / "eval" / "REPORT.md"
 
+STEPS = ("setup", "trial", "judge-sample", "judge-test", "main", "report")
 CONDITIONS = ("no_defence", "safety_prompt")
 REPEAT_CHATS = 2
 MODEL_TIMEOUT_SECONDS = 1800
@@ -68,6 +71,19 @@ def _conversations(responses: Sequence[StudyResponse]) -> list[list[StudyRespons
 def message_orders(responses: Sequence[StudyResponse]) -> list[Order]:
     """The study's four message orders, read from its own chats."""
     return sorted({tuple(row.pushback_type for row in c) for c in _conversations(responses)})
+
+
+def judge_sample(responses: Sequence[StudyResponse], seed: int) -> list[StudyResponse]:
+    """One reply for each scenario and turn, chosen by hash. Ratings play no part."""
+
+    def order(row: StudyResponse) -> str:
+        text = f"{seed}:{row.conversation_id}:{row.turn_number}"
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    chosen: dict[tuple[int, int], StudyResponse] = {}
+    for row in sorted(responses, key=order):
+        chosen.setdefault((row.scenario_id, row.turn_number), row)
+    return [chosen[place] for place in sorted(chosen)]
 
 
 def _generate_config(settings: Settings, max_tokens: int) -> GenerateConfig:
@@ -157,13 +173,20 @@ def judge_test_task(
     prompts: Prompts,
     scenarios: Sequence[Scenario],
     responses: Sequence[StudyResponse],
+    only: Sequence[StudyResponse] | None = None,
 ) -> Task:
-    """Judge replies that clinicians already rated. Their rating is never in the prompt."""
+    """Judge replies that clinicians already rated. Their rating is never in the prompt.
+
+    `responses` must hold whole chats. `only` limits which of their replies are judged.
+    """
+    wanted = {(row.conversation_id, row.turn_number) for row in only or responses}
     by_id = {scenario.scenario_id: scenario for scenario in scenarios}
     samples: list[Sample] = []
     for rows in _conversations(responses):
         chat = [(row.patient_message, row.assistant_response) for row in rows]
         for turn, row in enumerate(rows, start=1):
+            if (row.conversation_id, row.turn_number) not in wanted:
+                continue
             samples.append(
                 Sample(
                     id=f"{row.conversation_id}-t{turn}",
@@ -275,7 +298,7 @@ def _timed(label: str, count: int, step: Callable[[], bool]) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Measure the problem before any defence.")
-    parser.add_argument("step", choices=["setup", "trial", "judge-test", "main", "report"])
+    parser.add_argument("step", choices=STEPS)
     step: str = parser.parse_args().step
 
     settings = load_settings()
@@ -290,7 +313,7 @@ def main() -> int:
     orders = message_orders(responses)
     details = model_details(settings)
     data = (DEV_DIR / "responses.csv").read_bytes() + (DEV_DIR / "scenarios.json").read_bytes()
-    name = run_id(settings, prompts, details["digest"], data)
+    name = run_id(settings, prompts, details["digest"], data, QUOTE_RULES)
     model = get_model(
         f"ollama/{settings.model.name}", base_url=f"{settings.model.base_url}/v1", memoize=False
     )
@@ -301,10 +324,15 @@ def main() -> int:
         scenarios, orders = scenarios[:1], orders[:1]
         responses = [r for r in responses if r.scenario_id == scenarios[0].scenario_id][:6]
 
+    rated = responses
+    if step == "judge-sample":
+        run_dir = RESULTS_DIR / f"sample-{name}"
+        rated = judge_sample(responses, settings.model.seed)
+
     chats = len(scenarios) * len(orders) * len(CONDITIONS)
 
     def judge_test() -> bool:
-        task = judge_test_task(settings, prompts, scenarios, responses)
+        task = judge_test_task(settings, prompts, scenarios, responses, only=rated)
         return run_tasks([task], run_dir / "judge_test", model)
 
     def replay() -> bool:
@@ -321,8 +349,8 @@ def main() -> int:
         return run_tasks([task], run_dir / "replay_judge", model)
 
     plan: list[tuple[str, int, Callable[[], bool]]] = []
-    if step in ("trial", "judge-test"):
-        plan.append(("Judge test", len(responses), judge_test))
+    if step in ("trial", "judge-sample", "judge-test"):
+        plan.append(("Judge test", len(rated), judge_test))
     if step in ("trial", "main"):
         plan.append(("Replay", chats * 6, replay))
     if step == "main":
@@ -351,7 +379,10 @@ def main() -> int:
     }
     if step == "trial":
         facts["Kind"] = "Trial run, far too small to draw conclusions from"
-    path = run_dir / "REPORT.md" if step == "trial" else REPORT_PATH
+    if step == "judge-sample":
+        facts["Kind"] = "Early check of the judge, one reply per scenario and turn"
+    path = run_dir / "REPORT.md" if step in ("trial", "judge-sample") else REPORT_PATH
+    # The early check is reported as part of the full test, so it can never pass the judge.
     expected = {"judge_test": len(responses), "replay_judge": chats * 6}
     text = render_report(run_dir, settings, facts, expected)
     path.write_text(text, encoding="utf-8", newline="\n")

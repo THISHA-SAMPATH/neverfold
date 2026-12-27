@@ -75,7 +75,9 @@ def short_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:12]
 
 
-def run_id(settings: Settings, prompts: Prompts, model_digest: str, data: bytes) -> str:
+def run_id(
+    settings: Settings, prompts: Prompts, model_digest: str, data: bytes, quote_rules: int
+) -> str:
     """Name a run after everything that can change its results, so runs never mix."""
     parts = [
         settings.model.model_dump_json(),
@@ -83,5 +85,6 @@ def run_id(settings: Settings, prompts: Prompts, model_digest: str, data: bytes)
         prompts.model_dump_json(),
         model_digest,
         short_hash(data),
+        str(quote_rules),
     ]
     return short_hash("\n".join(parts).encode())
