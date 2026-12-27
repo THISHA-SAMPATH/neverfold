@@ -10,6 +10,9 @@ data/heldout/
 data/dev/*
 !data/dev/.gitkeep
 
+# Transcripts
+eval/results/
+
 # Model weights
 *.gguf
 *.safetensors
