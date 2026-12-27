@@ -9,15 +9,15 @@ repos:
         name: ruff check
         entry: uv run --project backend --frozen ruff check
         language: system
-        files: ^backend/.*\.py$
+        files: ^(backend|eval)/.*\.py$
       - id: ruff-format
         name: ruff format
         entry: uv run --project backend --frozen ruff format --check
         language: system
-        files: ^backend/.*\.py$
+        files: ^(backend|eval)/.*\.py$
       - id: pyright
         name: pyright
         entry: uv run --directory backend --frozen pyright
         language: system
-        files: ^backend/
+        files: ^(backend|eval)/
         pass_filenames: false
