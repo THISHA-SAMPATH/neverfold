@@ -26,14 +26,16 @@ select = ["E", "F", "I", "B", "UP", "S", "ANN", "RUF"]
 "tests/**" = ["S101"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "../eval"]
+extraPaths = ["../eval"]
 typeCheckingMode = "strict"
 pythonVersion = "3.12"
 venvPath = "."
 venv = ".venv"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "../eval/tests"]
+pythonpath = ["../eval"]
 addopts = "--strict-markers --strict-config"
 filterwarnings = ["error"]
 
