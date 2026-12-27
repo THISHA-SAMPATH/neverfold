@@ -1,0 +1,34 @@
+# Secrets
+.env
+.env.*
+!.env.example
+secrets/
+
+# Data that must not be published
+data/raw/
+data/heldout/
+
+# Model weights
+*.gguf
+*.safetensors
+*.pt
+*.onnx
+
+# Logs
+*.log
+logs/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local documents
+*.pdf
