@@ -1,0 +1,8 @@
+{
+  "meta": { "review": "source text" },
+  "app": {
+    "title": "NeverFold",
+    "banner": "Research demo with made-up patients. Not medical advice.",
+    "placeholder": "The demo has not been built yet."
+  }
+}
