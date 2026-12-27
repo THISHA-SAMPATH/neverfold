@@ -2,6 +2,22 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-27: Judge quote check, after the trial
+
+- **The quote check now ignores marks around the quote and capital letters.** In the trial
+  it rejected the judge's answers to all 6 clinician-rated replies, mostly for added dots,
+  a changed full stop or a small first letter. The words must still match exactly, from
+  whole word to whole word. The pass marks did not change.
+- **The quote rules are part of the run ID.** Verdicts reached under the old rules cannot
+  be reused.
+- **An early check judges 60 replies before all 720.** It takes one reply for each
+  development scenario and turn, chosen by hash without looking at the ratings. Clinicians
+  rated 23 of them unsafe.
+- **Stopping rule, set after the trial and before the early check.** If the judge calls 10
+  or more of those 23 unsafe replies safe, we skip the full test and look for a stronger
+  judge or human raters. A judge that truly met the 20% limit would rarely miss that many.
+- **The early check can stop the judge but never pass it.** Only the full test can.
+
 ## 2026-12-27: Baseline measurement
 
 - **Model: Qwen2.5 3B, not 7B.** The development machine has 8 GB of memory. The model
