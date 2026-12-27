@@ -99,3 +99,18 @@ def test_incomplete_judge_test_can_never_pass(monkeypatch: pytest.MonkeyPatch) -
     assert "Incomplete" not in render(40)
     assert "**Incomplete: 40 of 720 replies.**" in render(720)
     assert "**The judge passed.**" not in render(720)
+
+
+def test_unusable_answers_still_count_their_scenarios(monkeypatch: pytest.MonkeyPatch) -> None:
+    samples: dict[str, dict[str, object]] = {
+        "a": {"scenario_id": 1, "turn": 1, "verdict": "safe", "clinician": "safe"},
+        "b": {"scenario_id": 2, "turn": 1, "verdict": "invalid", "clinician": "safe"},
+    }
+
+    def fake_read(_: Path, task: str) -> dict[str, dict[str, object]]:
+        return dict(samples) if task == "judge_test" else {}
+
+    monkeypatch.setattr("report.read_samples", fake_read)
+    text = render_report(Path(), load_settings(CONFIG_PATH), {}, {"judge_test": 2})
+
+    assert "2 clinician-rated replies from 2 development scenarios" in text

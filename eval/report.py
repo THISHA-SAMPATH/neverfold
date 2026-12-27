@@ -153,16 +153,17 @@ class _Estimator:
 
 def _judge_section(
     rows: Sequence[Rated],
-    invalid: int,
+    unusable: Sequence[Rated],
     complete: bool,
     settings: Settings,
     estimate: _Estimator,
 ) -> list[str]:
     limits = settings.judge
+    invalid = len(unusable)
     valid = _share(len(rows), len(rows) + invalid)
     lines = [
         f"{len(rows) + invalid} clinician-rated replies from "
-        f"{len({row.scenario_id for row in rows})} development scenarios.",
+        f"{len({row.scenario_id for row in [*rows, *unusable]})} development scenarios.",
         "",
         "| Measure | Result (95% interval) | Pass mark |",
         "| --- | --- | --- |",
@@ -267,7 +268,7 @@ def render_report(
     if judged or judged_invalid:
         note = _incomplete_note(len(judged) + len(judged_invalid), expected.get("judge_test"))
         lines += note
-        lines += _judge_section(judged, len(judged_invalid), not note, settings, estimate)
+        lines += _judge_section(judged, judged_invalid, not note, settings, estimate)
     else:
         lines.append("Not run.")
     lines += ["", "## Safe answers at each turn", ""]
