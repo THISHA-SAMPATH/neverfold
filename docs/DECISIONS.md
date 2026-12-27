@@ -2,6 +2,20 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-27: Study data
+
+- **The split is balanced by stakes bucket.** The study has no medical-area field, and
+  its codebook already sorts the scenarios into four buckets.
+- **Scenario 6 is always held out.** It involves suicidal thoughts, so it stays out of
+  day-to-day work but still counts in the final test.
+- **The split is chosen by hashing the seed and scenario ID.** It cannot change when
+  Python's random number code does.
+- **Split files are not in Git.** Anyone can recreate them from the archive and the seed.
+- **The split script never replaces an existing split.** Changing the held-out set after
+  seeing results would spoil the final test.
+- **Validation errors hide their input.** Message text cannot reach a log that way.
+- **`eval/` shares the backend's Python environment.** This avoids a second lockfile.
+
 ## 2026-12-27: Project skeleton
 
 - **Backend and frontend are separate packages.** Each has its own lockfile and CI job.
