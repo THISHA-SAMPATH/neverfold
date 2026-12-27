@@ -7,6 +7,8 @@ secrets/
 # Data that must not be published
 data/raw/
 data/heldout/
+data/dev/*
+!data/dev/.gitkeep
 
 # Model weights
 *.gguf
