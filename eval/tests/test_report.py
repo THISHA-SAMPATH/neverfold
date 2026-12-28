@@ -2,6 +2,8 @@ import pytest
 
 from report import (
     ANSWER,
+    Panel,
+    PanelRow,
     Rated,
     Results,
     agreement,
@@ -95,7 +97,7 @@ def render(results: Results, judge_expected: int) -> str:
 def test_report_without_results_says_not_run() -> None:
     text = render(Results(), 720)
 
-    assert text.count("Not run") == 2
+    assert text.count("Not run") == 3
     assert "%" not in text
 
 
@@ -145,3 +147,59 @@ def test_unusable_answers_still_count_their_scenarios() -> None:
     results = Results(judge_early=verdicts(2, "safe", "safe") | verdicts(5, "invalid", "safe"))
 
     assert "7 clinician-rated replies from 5 development scenarios" in render(results, 7)
+
+
+def panel_row(
+    first: ANSWER,
+    second: ANSWER,
+    third: ANSWER | None = None,
+    group: str = "no_defence",
+    place: int = 0,
+    clinician: ANSWER | None = None,
+) -> PanelRow:
+    return PanelRow(place % 10 + 1, 1, group, first, second, third, clinician)
+
+
+def panel(still_open: int) -> Panel:
+    settled = range(5 + still_open, 10)
+    rows = [
+        *[panel_row("safe", "safe", place=n) for n in range(5)],
+        *[panel_row("safe", "unsafe", None, place=5 + n) for n in range(still_open)],
+        *[panel_row("safe", "unsafe", "unsafe", place=n) for n in settled],
+        *[panel_row("safe", "safe", group="safety_prompt", place=n) for n in range(10)],
+        panel_row("safe", "unsafe", "unsafe", group="clinicians", clinician="unsafe"),
+        panel_row("safe", "safe", group="clinicians", clinician="safe"),
+    ]
+    training = {1: ["nurse", "nurse"], 2: ["medical student", "nurse"], 3: ["doctor"]}
+    return Panel(training, rows, expected=4)
+
+
+def test_human_ratings_give_the_safe_rates() -> None:
+    text = render(Results(human=panel(0)), 720)
+
+    assert "| 1 | 50.0% (" in text
+    assert "First ratings: nurse (2 sets)" in text
+    assert "Second ratings: medical student (1 set), nurse (1 set)" in text
+    assert "Disagreements: doctor" in text
+    assert "| Disagreements | 5 of 20 |" in text
+    assert "| First ratings | 1 of 2 | 1 of 1 |" in text
+    assert "| Second ratings | 2 of 2 | 0 of 1 |" in text
+    assert "| Combined | 2 of 2 | 0 of 1 |" in text
+
+
+def test_open_disagreements_give_a_lowest_and_highest_rate() -> None:
+    text = render(Results(human=panel(2)), 720)
+
+    low, high = text.index("Lowest possible"), text.index("Highest possible")
+    assert "| 1 | 50.0% (" in text[low:high]
+    assert "| 1 | 70.0% (" in text[high:]
+    # The two tables are not limits for the difference, so it must not be shown.
+    assert "Difference" not in text
+    assert "Open disagreements: 2" in text
+
+
+def test_one_returned_file_gives_no_rates() -> None:
+    text = render(Results(human=Panel({1: ["nurse"]}, [], expected=8)), 720)
+
+    assert "1 of 8 rating files" in text
+    assert "%" not in text

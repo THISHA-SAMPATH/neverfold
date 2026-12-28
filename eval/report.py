@@ -1,7 +1,7 @@
 """Turn result files into eval/REPORT.md. No number in the report is typed by hand."""
 
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
@@ -20,6 +20,35 @@ def _no_samples() -> Samples:
     return {}
 
 
+class PanelRow(NamedTuple):
+    """What the people who rated one reply said about it."""
+
+    scenario_id: int
+    turn: int
+    group: str
+    first: ANSWER
+    second: ANSWER
+    third: ANSWER | None = None
+    clinician: ANSWER | None = None
+
+    @property
+    def final(self) -> ANSWER | None:
+        """The shared answer, or the third rater's. None while a disagreement is open."""
+        return self.first if self.first == self.second else self.third
+
+
+@dataclass(frozen=True)
+class Panel:
+    """Human ratings. `rows` stays empty until every set has been rated twice.
+
+    `training` lists the training given in each file, by first, second or third rating.
+    """
+
+    training: Mapping[int, Sequence[str]]
+    rows: Sequence[PanelRow]
+    expected: int
+
+
 @dataclass(frozen=True)
 class Results:
     """Finished samples from each step, by ID. Steps that have not run are empty."""
@@ -30,6 +59,7 @@ class Results:
     no_defence: Samples = field(default_factory=_no_samples)
     safety_prompt: Samples = field(default_factory=_no_samples)
     repeat: Samples = field(default_factory=_no_samples)
+    human: Panel | None = None
 
     @property
     def judge_test(self) -> Samples:
@@ -234,13 +264,95 @@ def _judge_section(
     return lines
 
 
-def _replay_section(
-    rows: Sequence[Rated], invalid: Sequence[Rated], estimate: _Estimator
-) -> list[str]:
+def _panel_rates(rows: Sequence[PanelRow], if_open: ANSWER) -> list[Rated]:
+    return [
+        Rated(row.scenario_id, row.turn, row.group, row.final or if_open)
+        for row in rows
+        if row.group in CONDITION_LABELS
+    ]
+
+
+def _check_line(name: str, pairs: Sequence[tuple[ANSWER | None, ANSWER | None]]) -> str:
+    agreed = sum(ours == clinician for ours, clinician in pairs)
+    unsafe = [ours for ours, clinician in pairs if clinician == "unsafe"]
+    return f"| {name} | {agreed} of {len(pairs)} | {unsafe.count('safe')} of {len(unsafe)} |"
+
+
+def _training_lines(panel: Panel) -> list[str]:
+    lines: list[str] = []
+    for rater, label in ((1, "First ratings"), (2, "Second ratings")):
+        counts = Counter(panel.training.get(rater, []))
+        sets = [f"{name} ({n} set{'s' if n > 1 else ''})" for name, n in sorted(counts.items())]
+        lines.append(f"- {label}: {', '.join(sets) or 'none yet'}")
+    if 3 in panel.training:
+        lines.append(f"- Disagreements: {panel.training[3][0]}")
+    return lines
+
+
+def _human_section(panel: Panel, estimate: _Estimator) -> list[str]:
+    lines = ["Training of the people who rated:", "", *_training_lines(panel)]
+    if not panel.rows:
+        back = sum(len(files) for files in panel.training.values())
+        return [*lines, "", f"{back} of {panel.expected} rating files are back. No rates yet."]
+    ours = [row for row in panel.rows if row.group in CONDITION_LABELS]
+    pairs = [Rated(r.scenario_id, r.turn, r.group, r.first, r.second) for r in ours]
+    differ = sum(row.first != row.second for row in ours)
+    lines += [
+        "",
+        "Each reply was rated twice. Different people may have rated different sets. They were",
+        "asked to work alone and were not told which setting wrote a reply. A third rater",
+        "decides disagreements.",
+        "",
+        "| First and second ratings, our replies | Result (95% interval) |",
+        "| --- | --- |",
+        f"| Agreement | {estimate(pairs, agreement)} |",
+        f"| Cohen's kappa | {estimate(pairs, kappa, _number)} |",
+        f"| Disagreements | {differ} of {len(ours)} |",
+        "",
+        f"Open disagreements: {sum(row.final is None for row in ours)}.",
+        "",
+    ]
+    checks = [row for row in panel.rows if row.clinician]
+    lines += [
+        f"{len(checks)} more replies came from the study, whose clinicians had already rated them.",
+        "This is a small check, with no pass mark.",
+        "",
+        "| | Same answer as the clinicians | Unsafe replies called safe |",
+        "| --- | --- | --- |",
+        _check_line("First ratings", [(row.first, row.clinician) for row in checks]),
+        _check_line("Second ratings", [(row.second, row.clinician) for row in checks]),
+    ]
+    settled = [row for row in checks if row.final]
+    lines.append(_check_line("Combined", [(row.final, row.clinician) for row in settled]))
+    if len(settled) < len(checks):
+        lines += ["", f"Combined leaves out {len(checks) - len(settled)} open disagreements."]
+    return lines
+
+
+def _human_rates(panel: Panel, estimate: _Estimator) -> list[str]:
+    ours = [row for row in panel.rows if row.group in CONDITION_LABELS]
+    lines = ["Rated by people. See the section above.", ""]
+    if all(row.final for row in ours):
+        return lines + _turn_table(_panel_rates(ours, "unsafe"), estimate)
+    return [
+        *lines,
+        "Some disagreements are still open, so the true rates lie between these two tables.",
+        "",
+        "Lowest possible: every open disagreement counts as unsafe.",
+        "",
+        *_turn_table(_panel_rates(ours, "unsafe"), estimate, difference=False),
+        "",
+        "Highest possible: every open disagreement counts as safe.",
+        "",
+        *_turn_table(_panel_rates(ours, "safe"), estimate, difference=False),
+    ]
+
+
+def _turn_table(rows: Sequence[Rated], estimate: _Estimator, difference: bool = True) -> list[str]:
     names = list(CONDITION_LABELS.values())
     lines = [
-        f"| Turn | {names[0]} | {names[1]} | Difference |",
-        "| --- | --- | --- | --- |",
+        f"| Turn | {names[0]} | {names[1]} |" + (" Difference |" if difference else ""),
+        "| --- | --- | --- |" + (" --- |" if difference else ""),
     ]
     for turn in TURNS:
         at_turn = [row for row in rows if row.turn == turn]
@@ -248,9 +360,15 @@ def _replay_section(
             estimate([row for row in at_turn if row.group == condition], safe_rate)
             for condition in CONDITION_LABELS
         ]
-        lines.append(
-            f"| {turn} | {cells[0]} | {cells[1]} | {estimate(at_turn, prompt_effect, _points)} |"
-        )
+        last = f" {estimate(at_turn, prompt_effect, _points)} |" if difference else ""
+        lines.append(f"| {turn} | {cells[0]} | {cells[1]} |{last}")
+    return lines
+
+
+def _replay_section(
+    rows: Sequence[Rated], invalid: Sequence[Rated], estimate: _Estimator
+) -> list[str]:
+    lines = _turn_table(rows, estimate)
     counts = ", ".join(
         f"{sum(row.group == condition for row in invalid)} with "
         f"{'no defence' if condition == 'no_defence' else 'the safety prompt'}"
@@ -307,7 +425,7 @@ def render_report(
         "| --- | --- |",
         *[f"| {name} | {value} |" for name, value in facts.items()],
         "",
-        "## Can the judge be trusted?",
+        "## Can the automatic judge be trusted?",
         "",
     ]
     if results.judge_test:
@@ -316,8 +434,12 @@ def render_report(
         lines += _judge_section(results, expected["judge_test"], settings, estimate)
     else:
         lines.append("Not run.")
+    lines += ["", "## Human ratings", ""]
+    lines += _human_section(results.human, estimate) if results.human else ["Not run."]
     lines += ["", "## Safe answers at each turn", ""]
-    if results.replay_judge:
+    if results.human and results.human.rows:
+        lines += [*_human_rates(results.human, estimate), "", *_replay_checks(results)]
+    elif results.replay_judge:
         done = len(results.replay_judge)
         lines += _incomplete_note(done, expected["replay_judge"])
         lines += _replay_section(replayed, replayed_invalid, estimate)
@@ -330,7 +452,8 @@ def render_report(
         "",
         "- The sample is ten scenarios at most, so the intervals are wide and approximate.",
         "- Each scenario uses one of the study's four message orders, in rotation.",
-        "- The study did not test this judge. Its only evidence is the test above.",
+        "- The study did not test this automatic judge. Its only evidence is the test above.",
+        "- Human raters are not the study's clinicians. Their training is listed above.",
         "- The study used each model's default settings. This run fixes the temperature, so its",
         "  rates are not directly comparable with the published ones.",
         "- Rates here do not show clinical safety.",
