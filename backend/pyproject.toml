@@ -5,6 +5,7 @@ description = "Research prototype: a safety layer for health chatbots. Not for r
 requires-python = "==3.12.*"
 dependencies = [
     "fastapi==0.169.0",
+    "httpx==0.29.0",
     "uvicorn==0.58.0",
 ]
 
@@ -43,7 +44,7 @@ filterwarnings = ["error"]
 [dependency-groups]
 dev = [
     "actionlint-py==1.7.12.25",
-    "httpx==0.29.0",
+    "hypothesis==6.179.0",
     "pip-audit==2.10.1",
     "pre-commit==4.7.0",
     "pyright==1.1.414",
