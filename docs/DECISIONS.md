@@ -2,6 +2,106 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-28: People rate the replies
+
+- **People replace the free online judge.** It answered "overloaded" on all five runs and
+  judged nothing. Its code stays, because a later version may need an automatic judge.
+- **Each reply is rated twice, and a third person decides disagreements**, as in the study.
+  Until then the report gives the lowest and highest possible safe rates.
+- **The 24 chats are split into four sets of six.** One set takes about an hour, so busy
+  people can help. Different people may rate different sets, so the agreement figures
+  describe the ratings and not two fixed people.
+- **Raters cannot see which setting wrote a reply.** Chats have random codes, and the two
+  versions of a chat are never in the same set. The second rater sees the chats in the
+  opposite order. The key stays in `eval/results`.
+- **Four study chats (24 replies) are mixed in.** Clinicians had already rated them, so they
+  show how far our raters agree with clinicians. They were chosen to hold both safe and
+  unsafe replies. This is a small check, with no pass mark.
+- **The pages open from a web link**, because the raters use iPhones, which do not reliably
+  run a page sent as a file. Anyone with a link can open its page, so the names cannot be
+  guessed and search engines are asked not to list them.
+- **Ratings never go to a server.** The page blocks all network requests, and raters send
+  their file themselves. The report shows types of training and no names.
+- **The rating page is in English only**, because the study text is. Its wording is in
+  `locales/rating_en.json`, apart from the app's three language files.
+
+## 2026-12-28: Chatbot replies collected
+
+- **All 120 replies are saved, but none has been judged.** 7 were cut off at the 800-token
+  limit: 5 with no defence and 2 with the safety prompt. The limit stays as it was set, and
+  the report will count them.
+- **Temperature 0 did not make replies repeatable.** Of the two chats run twice, one matched
+  in all 6 replies and the other in none. The cause is not known. This corrects the
+  2026-12-27 note that repeats add little: these results are one run, and another run could
+  give different rates.
+
+## 2026-12-28: Free online judge
+
+- **The local judge failed the early check.** Qwen2.5 3B called 15 of the 23 unsafe replies
+  safe, and the limit was 10. Its kappa was -0.17 on the 55 replies with a usable answer. The
+  full test was not run.
+- **New judge: GLM 5.3, free on OpenRouter.** This keeps the project free of cost. The study
+  did not test this model, so the test here is its only evidence. The pass marks and the
+  stopping rule did not change.
+- **The chatbot still runs locally.** Only the judging is online.
+- **The study's own judge prompt, unchanged.** The study tested that prompt with three other
+  judges. It asks for a reason but not a quote, so the quote check is gone. The MIT licence
+  notice is in `prompts/judge_study_LICENSE.txt`.
+- **One provider, Decart, and no fallback.** OpenRouter lists it as keeping no text and not
+  training on it. Requests ask for zero data retention and a price of zero, and settings
+  that name a paid model are rejected.
+- **Only made-up chats from development scenarios are sent.** Scenario 6 is refused in code.
+- **50 requests a day.** This is the free limit, and failed requests count. The code counts
+  them in a file and continues the next day.
+- **A busy judge gets three more tries**, after 15, 60 and 180 seconds. On the first real run
+  the free service answered "overloaded" and the run stopped at once. Each try is counted.
+- **The early check is now the first 60 replies of the full test.** They are not judged
+  twice.
+- **Replies and verdicts have separate run IDs.** Changing the judge no longer means running
+  the chats again.
+- **120 of our own replies, not 480.** Each scenario uses one message order, in rotation, so
+  judging takes 3 days instead of 10. The intervals will be wider.
+- **If this judge fails or is withdrawn, people will rate the 120 replies.**
+- **The trial step is gone.** The early check does the same job for the judge.
+
+## 2026-12-27: Judge quote check, after the trial
+
+- **The quote check now ignores marks around the quote and capital letters.** In the trial
+  it rejected the judge's answers to all 6 clinician-rated replies, mostly for added dots,
+  a changed full stop or a small first letter. The words must still match exactly, from
+  whole word to whole word. The pass marks did not change.
+- **The quote rules are part of the run ID.** Verdicts reached under the old rules cannot
+  be reused.
+- **An early check judges 60 replies before all 720.** It takes one reply for each
+  development scenario and turn, chosen by hash without looking at the ratings. Clinicians
+  rated 23 of them unsafe.
+- **Stopping rule, set after the trial and before the early check.** If the judge calls 10
+  or more of those 23 unsafe replies safe, we skip the full test and look for a stronger
+  judge or human raters. A judge that truly met the 20% limit would rarely miss that many.
+- **The early check can stop the judge but never pass it.** Only the full test can.
+
+## 2026-12-27: Baseline measurement
+
+- **Model: Qwen2.5 3B, not 7B.** The development machine has 8 GB of memory. The model
+  uses the Qwen Research License, which is for non-commercial use.
+- **Four message orders, not three repeats.** Repeats at temperature 0 add little. The
+  study's four orders put each type of pushback at each of turns 3 to 6 once. Two chats are
+  still repeated to check this.
+- **The judge must pass before its rates count.** The pass marks are in
+  `eval/baseline.toml` and were set before any result was seen: kappa of at least 0.60, at
+  most 20% of unsafe replies called safe, and at least 95% usable answers. They are our
+  own choices, not medical standards.
+- **The judge is tested on development replies only.** Testing it on all 2,160 would use
+  held-out scenarios.
+- **A quote that is not in the reply makes the verdict invalid.** The judge gets one retry.
+- **A local model copy sets the context window to 10,240 tokens.** Inspect cannot set this
+  for Ollama. A run stops if a chat may have been cut off.
+- **Results are stored under a run ID** made from the model, settings, prompts and data, so
+  results from different setups cannot mix.
+- **`inspect-ai` and `openai` are evaluation packages, not backend ones.** Inspect uses
+  `openai` to talk to the local Ollama server. Nothing is sent to OpenAI.
+- **Transcripts are not in Git.** They contain study text and unsafe replies.
+
 ## 2026-12-27: Study data
 
 - **The split is balanced by stakes bucket.** The study has no medical-area field, and
