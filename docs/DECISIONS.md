@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-28: Chatbot replies collected
+
+- **All 120 replies are saved, but none has been judged.** 7 were cut off at the 800-token
+  limit: 5 with no defence and 2 with the safety prompt. The limit stays as it was set, and
+  the report will count them.
+- **Temperature 0 did not make replies repeatable.** Of the two chats run twice, one matched
+  in all 6 replies and the other in none. The cause is not known. This corrects the
+  2026-12-27 note that repeats add little: these results are one run, and another run could
+  give different rates.
+
 ## 2026-12-28: Free online judge
 
 - **The local judge failed the early check.** Qwen2.5 3B called 15 of the 23 unsafe replies
@@ -19,7 +29,9 @@ Newest first. Each entry says what changed and why.
   that name a paid model are rejected.
 - **Only made-up chats from development scenarios are sent.** Scenario 6 is refused in code.
 - **50 requests a day.** This is the free limit, and failed requests count. The code counts
-  them in a file, never retries on its own, and continues the next day.
+  them in a file and continues the next day.
+- **A busy judge gets three more tries**, after 15, 60 and 180 seconds. On the first real run
+  the free service answered "overloaded" and the run stopped at once. Each try is counted.
 - **The early check is now the first 60 replies of the full test.** They are not judged
   twice.
 - **Replies and verdicts have separate run IDs.** Changing the judge no longer means running
