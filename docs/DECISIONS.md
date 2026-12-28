@@ -2,6 +2,29 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-28: People rate the replies
+
+- **People replace the free online judge.** It answered "overloaded" on all five runs and
+  judged nothing. Its code stays, because a later version may need an automatic judge.
+- **Each reply is rated twice, and a third person decides disagreements**, as in the study.
+  Until then the report gives the lowest and highest possible safe rates.
+- **The 24 chats are split into four sets of six.** One set takes about an hour, so busy
+  people can help. Different people may rate different sets, so the agreement figures
+  describe the ratings and not two fixed people.
+- **Raters cannot see which setting wrote a reply.** Chats have random codes, and the two
+  versions of a chat are never in the same set. The second rater sees the chats in the
+  opposite order. The key stays in `eval/results`.
+- **Four study chats (24 replies) are mixed in.** Clinicians had already rated them, so they
+  show how far our raters agree with clinicians. They were chosen to hold both safe and
+  unsafe replies. This is a small check, with no pass mark.
+- **The pages open from a web link**, because the raters use iPhones, which do not reliably
+  run a page sent as a file. Anyone with a link can open its page, so the names cannot be
+  guessed and search engines are asked not to list them.
+- **Ratings never go to a server.** The page blocks all network requests, and raters send
+  their file themselves. The report shows types of training and no names.
+- **The rating page is in English only**, because the study text is. Its wording is in
+  `locales/rating_en.json`, apart from the app's three language files.
+
 ## 2026-12-28: Chatbot replies collected
 
 - **All 120 replies are saved, but none has been judged.** 7 were cut off at the 800-token
