@@ -2,6 +2,37 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-28: Tracker and urgency policy
+
+- **The tracker reads, the policy decides.** A model lists facts and objections. Plain code
+  checks every quote and sets the level. Objections are never looked at when it does.
+- **A danger sign that eases still counts.** NHS stroke advice is to call 999 even if the
+  signs have stopped. Only a correction ("I never had it") removes a sign, and lowering then
+  still needs a passage. This is stricter than our own rule 3.
+- **A repeated fact is not new**, so repeating it cannot lower the level.
+- **A chat starts at ROUTINE.** A danger sign or a guideline passage can raise it.
+- **The level cannot fall in real use yet.** That needs guideline search, which is not built.
+- **13 danger signs, all emergencies**, shortened from NHS website advice (Open Government
+  Licence v3.0). Sources are in `danger_signs.py`. No clinician has reviewed the list. It is
+  broader than the NHS advice in places, such as any vomiting of blood.
+- **A listed name counts whatever its label.** In the first trial the local model called
+  crushing chest pain a "symptom", and the level stayed at ROUTINE.
+- **Each property test was checked against a broken policy.** Five breaks, all caught:
+
+  | Break | Caught by |
+  | --- | --- |
+  | Objections count as facts | Objections never change the level |
+  | Only new danger signs raise the level | A danger sign always raises it |
+  | Quotes are not checked | Bad output never lowers it |
+  | Unclear output can lower the level | Bad output never lowers it |
+  | Facts leak between chats | Same history, same level |
+
+  The last break got through at first, because the random chats rarely lowered the level.
+- **Tracker accuracy: not measured.** Eight made-up messages were tried with Qwen2.5 3B. The
+  levels were right after the fix, but it called a drooping face a seizure.
+- **`httpx` is now a main dependency**, to reach Ollama. Only a local address is accepted.
+- **`hypothesis` is a development dependency** (MPL-2.0).
+
 ## 2026-12-28: People rate the replies
 
 - **People replace the free online judge.** It answered "overloaded" on all five runs and
