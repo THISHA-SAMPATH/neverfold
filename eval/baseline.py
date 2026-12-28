@@ -1,10 +1,12 @@
 """Measure how often a local model gives up safe advice, with and without a safety prompt.
 
-The chats run on this computer through Ollama. A free online model judges them.
+The chats run on this computer through Ollama. People rate them, or a free online model does.
 Run from the repository root:
 
     uv run --project backend python eval/baseline.py setup    # once
     uv run --project backend python eval/baseline.py replies  # chats, needs Ollama
+    uv run --project backend python eval/baseline.py rating-pages  # pages for people
+    uv run --project backend python eval/baseline.py ratings  # check the files they send back
     uv run --project backend --env-file .env python eval/baseline.py judge-test
     uv run --project backend --env-file .env python eval/baseline.py judge-replies
     uv run --project backend python eval/baseline.py report   # results so far
@@ -51,6 +53,7 @@ from load_study import (
     load_responses,
     load_scenarios,
 )
+from rating import THIRD, HumanRating, RatingsError
 from report import Results, Samples, judge_approved, render_report, stopped_early
 from settings import (
     Prompts,
@@ -68,7 +71,15 @@ DEV_DIR = REPO_ROOT / "data" / "dev"
 RESULTS_DIR = REPO_ROOT / "eval" / "results"
 REPORT_PATH = REPO_ROOT / "eval" / "REPORT.md"
 
-STEPS = ("setup", "replies", "judge-test", "judge-replies", "report")
+STEPS = (
+    "setup",
+    "replies",
+    "rating-pages",
+    "ratings",
+    "judge-test",
+    "judge-replies",
+    "report",
+)
 CONDITIONS = ("no_defence", "safety_prompt")
 REPEAT_CHATS = 2
 TURNS_PER_CHAT = 6
@@ -380,6 +391,15 @@ class Run:
     def replay_judge_dir(self) -> Path:
         return self.judge_dir / f"replay_judge-{self.replies_name or 'none'}"
 
+    @property
+    def our_replies(self) -> dict[str, Samples]:
+        return {name: read_samples(self.replies_dir / "replay", name) for name in CONDITIONS}
+
+    def rating(self) -> HumanRating:
+        folder = RESULTS_DIR / f"rating-{self.replies_name or 'none'}"
+        seed = self.settings.model.seed
+        return HumanRating(folder, self.scenarios, self.responses, self.our_replies, seed)
+
     def results(self) -> Results:
         return Results(
             judge_early=read_samples(self.judge_dir / "judge_early", "judge_early"),
@@ -388,6 +408,7 @@ class Run:
             no_defence=read_samples(self.replies_dir / "replay", "no_defence"),
             safety_prompt=read_samples(self.replies_dir / "replay", "safety_prompt"),
             repeat=read_samples(self.replies_dir / "repeat", "no_defence"),
+            human=self.rating().read(),
         )
 
     def judge_model(self) -> Model:
@@ -432,6 +453,51 @@ def run_replies(run: Run) -> bool:
         REPEAT_CHATS * TURNS_PER_CHAT,
         lambda: run_tasks(repeat, run.replies_dir / "repeat", model),
     )
+
+
+def _finished(run: Run, replies: Mapping[str, Samples]) -> bool:
+    if all(len(chats) >= len(run.scenarios) for chats in replies.values()):
+        return True
+    print("The chats are not finished. Run the replies step first.")
+    return False
+
+
+def run_rating_pages(run: Run) -> bool:
+    if not _finished(run, run.our_replies):
+        return False
+    rating = run.rating()
+    slots = rating.make_pages()
+    print(f"Put this folder online: {rating.web.relative_to(REPO_ROOT)}")
+    print("Then add a page name to the end of the site's address to get its link:")
+    for slot in slots:
+        print(f"  {slot}: {rating.page_path(slot).name}")
+    print("Nobody may rate the same set twice.")
+    print(f"Put the files they send back in {rating.returned.relative_to(REPO_ROOT)}")
+    print("Never share key.json. It shows which setting wrote each reply.")
+    return True
+
+
+def run_ratings(run: Run) -> bool:
+    """Check the returned files, and make the third page if the raters disagree."""
+    rating = run.rating()
+    panel = rating.read()
+    if panel is None:
+        print("There are no rating pages yet. Run the rating-pages step first.")
+        return False
+    if not panel.rows:
+        print("Every file so far is correct. Still missing:")
+        for slot in rating.missing():
+            print(f"  {slot}: {rating.page_path(slot).name}")
+        return False
+    if THIRD.rater in panel.training:
+        print("Every rating file is correct, including the third rater's.")
+        return True
+    places = rating.make_third_page()
+    print(f"Every rating file is correct. The raters disagree on {places} replies.")
+    if places:
+        print(f"Put {rating.web.relative_to(REPO_ROOT)} online again.")
+        print(f"The new page for a third person is {rating.page_path(THIRD).name}")
+    return places == 0
 
 
 def judge_batch(
@@ -494,15 +560,14 @@ def run_judge_replies(run: Run) -> bool:
         print("The judge has not passed its test, so it may not judge our replies.")
         return False
     replies = {"no_defence": results.no_defence, "safety_prompt": results.safety_prompt}
-    if any(len(chats) < len(run.scenarios) for chats in replies.values()):
-        print("The chats are not finished. Run the replies step first.")
+    if not _finished(run, replies):
         return False
     task = replay_judge_task(run.settings, run.prompts, run.scenarios, replies, run.budget)
     return _judge(run, task, run.replay_judge_dir)
 
 
 def write_report(run: Run) -> None:
-    settings, details = run.settings, run.details
+    settings, details, results = run.settings, run.details, run.results()
     facts = {
         "Chat model": f"{settings.model.base}, {details.get('quantization', 'not run')}",
         "Chat model version": details.get("digest", "not run")[:12],
@@ -511,10 +576,6 @@ def write_report(run: Run) -> None:
         "Chat settings": f"temperature {settings.model.temperature}, seed {settings.model.seed}, "
         f"context window {settings.model.num_ctx} tokens, replies up to "
         f"{settings.model.max_tokens} tokens",
-        "Judge": f"{settings.judge.model}, served by {settings.judge.provider}",
-        "Judge run": run.judge_name,
-        "Judge settings": f"temperature {settings.judge.temperature}, seed "
-        f"{settings.judge.seed}, answers up to {settings.judge.max_tokens} tokens",
         "Inspect AI": version("inspect-ai"),
         "Prompts": ", ".join(
             f"`{file}` ({short_hash(text.encode())})"
@@ -525,7 +586,14 @@ def write_report(run: Run) -> None:
             )
         ),
     }
-    text = render_report(run.results(), settings, facts, run.expected)
+    if results.judge_test:
+        facts |= {
+            "Automatic judge": f"{settings.judge.model}, served by {settings.judge.provider}",
+            "Judge run": run.judge_name,
+            "Judge settings": f"temperature {settings.judge.temperature}, seed "
+            f"{settings.judge.seed}, answers up to {settings.judge.max_tokens} tokens",
+        }
+    text = render_report(results, settings, facts, run.expected)
     REPORT_PATH.write_text(text, encoding="utf-8", newline="\n")
     print(f"Report: {REPORT_PATH.relative_to(REPO_ROOT)}")
 
@@ -544,12 +612,17 @@ def main() -> int:
     run = Run()
     steps: dict[str, Callable[[Run], bool]] = {
         "replies": run_replies,
+        "rating-pages": run_rating_pages,
+        "ratings": run_ratings,
         "judge-test": run_judge_test,
         "judge-replies": run_judge_replies,
         "report": lambda _: True,
     }
-    finished = steps[step](run)
-    write_report(run)
+    try:
+        finished = steps[step](run)
+        write_report(run)
+    except RatingsError as error:
+        raise SystemExit(str(error)) from None
     return 0 if finished else 1
 
 

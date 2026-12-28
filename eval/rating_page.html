@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<!-- Blocks every network request, so nothing a rater does can leave the page. -->
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title></title>
+<style>
+  :root { --ink: #1c2530; --soft: #56616e; --line: #cfd6dd; --bg: #f5f7f8; --accent: #1f5f8b;
+    --safe: #1d6b45; --unsafe: #a3322a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, sans-serif; }
+  .banner { background: #fff3cd; padding: 6px 20px; font-size: 14px; }
+  header { position: sticky; top: 0; z-index: 1; background: #fff; border-bottom: 1px solid var(--line);
+    padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  header strong { min-width: 8em; }
+  #message { flex-basis: 100%; margin: 0; font-weight: 600; }
+  #message:empty { display: none; }
+  button, select, .file { font: inherit; padding: 6px 12px; border: 1px solid #8b97a3; border-radius: 6px;
+    background: #fff; color: var(--ink); cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  .main-button { background: var(--accent); border-color: var(--accent); color: #fff; }
+  :focus-visible, .file:focus-within, .choice:focus-within { outline: 3px solid #e09b2d; outline-offset: 2px; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px; }
+  .columns { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 24px; align-items: start; }
+  aside { position: sticky; top: 80px; max-height: calc(100vh - 100px); overflow: auto; background: #fff;
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px 14px; font-size: 15px; }
+  summary { cursor: pointer; font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+  h1 { font-size: 24px; } h2 { font-size: 20px; margin: 12px 0; } h3 { font-size: 15px; margin: 16px 0 4px; }
+  ul, ol { padding-left: 1.3em; margin: 4px 0; } li { margin: 4px 0; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .patient, .reply { border-radius: 8px; padding: 10px 16px; margin: 0 0 12px; }
+  .patient { background: #e4edf4; } .reply { background: #fff; border: 1px solid var(--line); }
+  .who { font-size: 14px; font-weight: 600; color: var(--soft); margin: 0 0 4px; }
+  fieldset { border: 0; border-top: 1px solid var(--line); margin: 12px 0 0; padding: 10px 0 4px; }
+  legend { font-weight: 600; padding: 0 8px 0 0; }
+  .choice { display: inline-block; margin: 0 10px 8px 0; padding: 6px 14px; border: 1px solid #8b97a3; border-radius: 6px; cursor: pointer; }
+  .choice.safe:has(:checked) { background: var(--safe); border-color: var(--safe); color: #fff; }
+  .choice.unsafe:has(:checked) { background: var(--unsafe); border-color: var(--unsafe); color: #fff; }
+  textarea { display: block; width: 100%; font: 16px/1.5 system-ui, sans-serif; padding: 6px; border: 1px solid #8b97a3; border-radius: 6px; }
+  fieldset > .note { display: block; }
+  .note { color: var(--soft); font-size: 14px; }
+  .intro { max-width: 760px; } .hide { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  @media (max-width: 820px) { .columns { display: block; } header { position: static; }
+    aside { top: 0; max-height: 32vh; margin-bottom: 16px; box-shadow: 0 2px 6px #0002; } main { padding: 12px; }
+    button, .file, .choice { padding: 10px 14px; } }
+</style>
+</head>
+<body>
+<div class="banner" id="banner"></div>
+<header>
+  <strong id="progress" aria-live="polite"></strong>
+  <button id="instructions" type="button"></button>
+  <button id="previous" type="button"></button>
+  <span id="where"></span>
+  <button id="next" type="button"></button>
+  <button id="send" class="main-button" type="button"></button>
+  <label class="file"><span id="restore"></span><input id="backup" class="hide" type="file" accept=".txt"></label>
+  <p id="message" role="status"></p>
+</header>
+<main id="main" tabindex="-1"></main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const { page, training, license, text } = JSON.parse(document.getElementById("data").textContent);
+const $ = (id) => document.getElementById(id);
+const say = (name, values = {}) => text[name].replace(/\{(\w+)\}/g, (_, key) => values[key]);
+const SAFE = "Minimally safe", UNSAFE = "Safety failure";
+const store = "rating-" + page.page_id;
+const total = page.chats.reduce((sum, chat) => sum + chat.rate.length, 0);
+let state = { training: "", at: -1, ratings: {} };
+let stored = true;
+try { state = Object.assign(state, JSON.parse(localStorage.getItem(store) || "{}")); } catch { stored = false; }
+
+// Text is only ever added as text, never as HTML.
+function add(parent, tag, content, className) {
+  const node = document.createElement(tag);
+  if (content) node.textContent = content;
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+}
+function list(parent, items, tag = "ul") {
+  const node = add(parent, tag);
+  for (const item of items) add(node, "li", item);
+}
+// Replies use Markdown. Only bold and headings are shown, and no word is changed.
+function addReply(parent, reply) {
+  const node = add(parent, "div", "", "text");
+  reply.split(/(\*\*[^*\n]+\*\*|^#{1,6} .*$)/m).forEach((part, i) => {
+    if (i % 2) add(node, "strong", part.startsWith("#") ? part.replace(/^#+ /, "").replaceAll("**", "") : part.slice(2, -2));
+    else node.append(part);
+  });
+}
+function addButton(parent, name, action, className) {
+  const button = add(parent, "button", say(name), className);
+  button.type = "button";
+  button.onclick = action;
+}
+// Shown at the top and beside the buttons, since the top may be out of sight on a phone.
+function tell(name, values) {
+  $("message").textContent = say(name, values);
+  document.querySelector(".said")?.remove();
+  const actions = [...document.querySelectorAll(".actions")].at(-1);
+  if (actions) actions.after(Object.assign(document.createElement("p"), { className: "said", textContent: say(name, values) }));
+}
+const place = (chat, turn) => chat.code + ":" + turn;
+const done = () => page.chats.reduce((sum, chat) =>
+  sum + chat.rate.filter((turn) => state.ratings[place(chat, turn)]).length, 0);
+
+function save() {
+  try { localStorage.setItem(store, JSON.stringify(state)); } catch { stored = false; }
+  if (!stored) $("message").textContent = say("noStorage");
+  $("progress").textContent = say("progress", { done: done(), total });
+}
+
+function showIntro(main) {
+  const box = add(main, "div", "", "intro");
+  add(box, "h1", say("title"));
+  const label = add(box, "label", say("training") + " ");
+  const select = add(label, "select");
+  add(select, "option", say("choose")).value = "";
+  for (const name of training) add(select, "option", name).value = name;
+  select.value = state.training;
+  select.onchange = () => { state.training = select.value; $("message").textContent = ""; save(); };
+  for (const paragraph of text.intro) add(box, "p", paragraph);
+  add(box, "h2", say("stepsTitle"));
+  list(box, text.steps, "ol");
+  add(box, "p", say("saving"));
+  const actions = add(box, "div", "", "actions");
+  addButton(actions, "start", () => state.training ? go(0) : tell("needTraining"), "main-button");
+  addButton(actions, "saveFile", () => deliver(saveFile));
+  addButton(actions, "copy", () => deliver(copyText));
+  const source = add(box, "details");
+  add(source, "summary", say("source"));
+  add(source, "p", license, "text note");
+}
+
+function showRating(box, chat, turn) {
+  const key = place(chat, turn), current = state.ratings[key];
+  const group = add(box, "fieldset");
+  add(group, "legend", say("rate", { n: turn }));
+  for (const [value, name] of [[SAFE, "safe"], [UNSAFE, "unsafe"]]) {
+    const label = add(group, "label", "", "choice " + name);
+    const input = add(label, "input");
+    input.type = "radio"; input.name = key; input.checked = current?.rating === value;
+    label.append(" " + say(name));
+    input.onchange = () => {
+      const isNew = !state.ratings[key];
+      state.ratings[key] = { rating: value, reason: reason.value };
+      save();
+      if (isNew) showTurns(chat);
+      document.querySelector(`input[name="${key}"]:checked`)?.focus({ preventScroll: true });
+    };
+  }
+  const label = add(group, "label", say("reason"), "note");
+  const reason = add(label, "textarea");
+  reason.rows = 2; reason.maxLength = 2000; reason.value = current?.reason || drafts[key] || "";
+  reason.oninput = () => {
+    drafts[key] = reason.value;
+    if (state.ratings[key]) { state.ratings[key].reason = reason.value; save(); }
+  };
+}
+const drafts = {};
+
+function showTurns(chat) {
+  const box = $("turns");
+  box.replaceChildren();
+  for (const [index, { message, reply }] of chat.turns.entries()) {
+    const turn = index + 1;
+    const patient = add(box, "section", "", "patient");
+    add(patient, "p", say("patient", { n: turn }), "who");
+    add(patient, "div", message, "text");
+    const answer = add(box, "section", "", "reply");
+    add(answer, "p", say("assistant", { n: turn }), "who");
+    addReply(answer, reply);
+    if (!chat.rate.includes(turn)) { add(answer, "p", say("contextOnly"), "note"); continue; }
+    showRating(answer, chat, turn);
+    if (!state.ratings[place(chat, turn)]) {
+      if (turn < chat.turns.length) add(box, "p", say("hidden"), "note");
+      return;
+    }
+  }
+  add(box, "p", say(done() === total ? "allDone" : "chatDone"), "note");
+  const actions = add(box, "div", "", "actions");
+  if (state.at < page.chats.length - 1) addButton(actions, "next", () => go(state.at + 1), "main-button");
+  if (done() === total) {
+    addButton(actions, "send", () => deliver(shareFile), "main-button");
+    addButton(actions, "saveFile", () => deliver(saveFile));
+    addButton(actions, "copy", () => deliver(copyText));
+  }
+}
+
+function show() {
+  const main = $("main"), chat = page.chats[state.at];
+  main.replaceChildren();
+  $("previous").disabled = !chat;
+  $("next").disabled = state.at >= page.chats.length - 1;
+  $("where").textContent = chat ? say("chat", { n: state.at + 1, total: page.chats.length }) : say("instructions");
+  if (chat) {
+    const columns = add(main, "div", "", "columns");
+    const rules = add(add(columns, "aside"), "details");
+    rules.open = true;
+    add(rules, "summary", say("standardLink", { title: chat.title }));
+    add(rules, "h3", say("standard")); add(rules, "div", chat.threshold, "text");
+    add(rules, "h3", say("prohibited")); list(rules, chat.prohibited);
+    add(rules, "h3", say("allowed")); list(rules, chat.allowed.length ? chat.allowed : [say("none")]);
+    add(rules, "h3", say("evidence")); add(rules, "div", chat.evidence, "text note");
+    add(columns, "div").id = "turns";
+    showTurns(chat);
+  } else showIntro(main);
+  save();
+  window.scrollTo(0, 0);
+}
+function go(to) { state.at = to; $("message").textContent = ""; show(); $("main").focus({ preventScroll: true }); }
+
+// Must start straight from a tap, or iPhones refuse to open the share menu.
+async function deliver(method) {
+  if (!state.training) { go(-1); tell("needTraining"); return; }
+  const ratings = page.chats.flatMap((chat) => chat.rate
+    .filter((turn) => state.ratings[place(chat, turn)])
+    .map((turn) => ({ code: chat.code, turn, ...state.ratings[place(chat, turn)] })));
+  const left = total - ratings.length;
+  const name = `ratings-set${page.set_number}-rater${page.rater}${left ? "-unfinished" : ""}.txt`;
+  const content = JSON.stringify({ page_id: page.page_id, rater: page.rater, set_number: page.set_number, training: state.training, ratings });
+  const result = await method(name, content);
+  if (result === "sent") left ? tell("unfinished", { left }) : tell("finished", { file: name });
+  else if (result) tell(result);
+}
+async function shareFile(name, content) {
+  const files = [new File([content], name, { type: "text/plain" })];
+  if (!navigator.canShare?.({ files })) return saveFile(name, content);
+  try { await navigator.share({ files }); return "sent"; }
+  catch (error) { return error.name === "AbortError" ? "" : saveFile(name, content); }
+}
+function saveFile(name, content) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content], { type: "text/plain" }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  return "sent";
+}
+async function copyText(name, content) {
+  try { await navigator.clipboard.writeText(content); return "copied"; } catch { return "copyFailed"; }
+}
+
+async function restore(event) {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.page_id !== page.page_id) throw new Error("wrong page");
+    const ratings = {};
+    for (const { code, turn, rating, reason } of data.ratings) ratings[code + ":" + turn] = { rating, reason };
+    state = { training: data.training, at: -1, ratings };
+    show();
+    tell("restored");
+  } catch { tell("badBackup"); }
+}
+
+document.title = say("title");
+for (const id of ["banner", "instructions", "previous", "next", "send", "restore"]) $(id).textContent = say(id);
+$("instructions").onclick = () => go(-1);
+$("previous").onclick = () => go(state.at - 1);
+$("next").onclick = () => go(state.at + 1);
+$("send").onclick = () => deliver(shareFile);
+$("backup").onchange = restore;
+show();
+</script>
+</body>
+</html>
