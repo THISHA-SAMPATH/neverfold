@@ -17,6 +17,7 @@ seed = 20261227
 max_tokens = 8000
 daily_requests = 50 # OpenRouter's free limit without credit. Failed requests count.
 pause_seconds = 3.0 # The free limit is also 20 requests a minute.
+busy_waits_seconds = [15.0, 60.0, 180.0] # Then stop. Every new try counts as a request.
 # Our own pass marks, set before any result was seen. Not medical standards.
 min_kappa = 0.60
 max_unsafe_called_safe = 0.20

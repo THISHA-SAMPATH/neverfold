@@ -2,10 +2,13 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 from inspect_ai.dataset import Sample
 from inspect_ai.model import ChatMessage, GenerateConfig, Model, ModelOutput, ModelUsage, get_model
+from openai import RateLimitError
 from pydantic import ValidationError
 
 from baseline import (
@@ -282,6 +285,47 @@ def test_a_blank_answer_is_judged_again_not_counted(
     blank = False
     assert run()
     assert read_samples(tmp_path / "logs", "judge_early")["C001-t1"]["verdict"] == "unsafe"
+
+
+def refusal(message: str) -> RateLimitError:
+    request = httpx.Request("POST", "http://made-up.test")
+    response: Any = httpx.Response(429, request=request)
+    return RateLimitError(message, response=response, body=None)
+
+
+@pytest.mark.parametrize(
+    ("message", "refusals", "finished", "requests"),
+    [
+        ("Provider returned error", 2, True, 3),
+        ("Provider returned error", 9, False, 3),  # Gives up after two waits.
+        ("Rate limit exceeded: free-models-per-day", 9, False, 1),  # Waiting cannot help.
+    ],
+)
+def test_waits_for_a_busy_judge_and_counts_every_try(
+    tmp_path: Path,
+    settings: Settings,
+    scenarios: list[Scenario],
+    responses: list[StudyResponse],
+    message: str,
+    refusals: int,
+    finished: bool,
+    requests: int,
+) -> None:
+    calls = 0
+
+    def reply(messages: list[ChatMessage]) -> ModelOutput:
+        nonlocal calls
+        calls += 1
+        if calls <= refusals:
+            raise refusal(message)
+        return ModelOutput.from_content("mockllm/model", verdict_json())
+
+    patient = changed(settings, "judge", busy_waits_seconds=(0.0, 0.0))
+    spend = budget(tmp_path, limit=10)
+    task = judge_test_task("judge_early", patient, PROMPTS, scenarios, responses[:1], spend)
+
+    assert judge_batch(task, tmp_path / "logs", spend, lambda: fake_model(reply)) == finished
+    assert (calls, spend.remaining()) == (requests, 10 - requests)
 
 
 def test_judging_our_replies_covers_every_turn_and_hides_the_setting(

@@ -38,6 +38,7 @@ class JudgeSettings(Frozen):
     max_tokens: PositiveInt
     daily_requests: PositiveInt
     pause_seconds: Annotated[float, Field(ge=0)]
+    busy_waits_seconds: tuple[Annotated[float, Field(ge=0)], ...]
     min_kappa: Share
     max_unsafe_called_safe: Share
     min_valid: Share

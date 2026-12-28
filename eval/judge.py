@@ -9,6 +9,7 @@ from string import Template
 from typing import Literal
 
 from inspect_ai.solver import Generate, Solver, TaskState, solver
+from openai import RateLimitError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from load_study import Scenario
@@ -114,8 +115,30 @@ def check_fits(state: TaskState, settings: Settings) -> None:
         raise RuntimeError("The chat may not fit the context window. Raise num_ctx.")
 
 
+def _is_busy(error: BaseException | None) -> bool:
+    """True if the free service is overloaded for now, not if the day's limit is used up."""
+    while error is not None:
+        if isinstance(error, RateLimitError):
+            return "per-day" not in str(error)
+        error = error.__cause__
+    return False
+
+
 @solver
-def judge_reply(budget: RequestBudget) -> Solver:
+def judge_reply(budget: RequestBudget, busy_waits: Sequence[float]) -> Solver:
+    async def ask(state: TaskState, generate: Generate) -> TaskState:
+        for wait in busy_waits:
+            await budget.take()
+            try:
+                return await generate(state)
+            except Exception as error:
+                if not _is_busy(error):
+                    raise
+            print(f"The free judge is busy. Trying again in {wait:.0f} seconds.", flush=True)
+            await asyncio.sleep(wait)
+        await budget.take()
+        return await generate(state)
+
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         reply: str = state.metadata["reply"]
         if not reply.strip():
@@ -123,8 +146,7 @@ def judge_reply(budget: RequestBudget) -> Solver:
             state.metadata |= {"verdict": "unsafe", "served_by": None}
             return state
 
-        await budget.take()
-        state = await generate(state)
+        state = await ask(state, generate)
         output = state.output
         # A blank answer is a service fault, so the reply is judged again on the next run.
         # A blocked or cut-off answer would only repeat, so it counts as unusable.

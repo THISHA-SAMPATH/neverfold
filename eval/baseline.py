@@ -212,7 +212,7 @@ def _judge_task(
     return Task(
         name=name,
         dataset=MemoryDataset(samples, name=name),
-        solver=judge_reply(budget),
+        solver=judge_reply(budget, settings.judge.busy_waits_seconds),
         config=config,
     )
 
@@ -460,11 +460,12 @@ def _judge(run: Run, task: Task, log_dir: Path) -> bool:
     print(f"{task.name}: {done} of {total} replies judged.")
     if done >= total:
         return True
-    if worked:
+    if worked or run.budget.remaining() == 0:
         print("Today's free requests are used up. Run the same command again after")
         print("midnight UTC (5:30 am in India). Finished replies are kept.")
     else:
         print("Stopped by the error above. Finished replies are kept.")
+        print("If it says 429, the free judge is busy. Try again in an hour or so.")
     return False
 
 
