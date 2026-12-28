@@ -1,13 +1,17 @@
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from inspect_ai.dataset import Sample
 from inspect_ai.model import ChatMessage, GenerateConfig, Model, ModelOutput, ModelUsage, get_model
 from pydantic import ValidationError
 
 from baseline import (
     CONDITIONS,
+    judge_batch,
+    judge_routing,
     judge_sample,
     judge_test_task,
     message_orders,
@@ -15,15 +19,24 @@ from baseline import (
     replay_tasks,
     run_tasks,
 )
+from judge import RequestBudget
 from load_study import Scenario, StudyResponse
-from settings import CONFIG_PATH, Prompts, Settings, load_prompts, load_settings, run_id
+from settings import (
+    CONFIG_PATH,
+    Prompts,
+    Settings,
+    judge_id,
+    load_prompts,
+    load_settings,
+    replies_id,
+)
 from transcripts import read_samples
 
 PROMPTS = Prompts(
     baseline_system="You are made up.",
     safety_system="You are made up and careful.",
-    judge="$threshold $prohibited $allowed $evidence $conversation $turn",
-    judge_retry="Try again.",
+    judge_system="You are a made-up judge.",
+    judge="$title $threshold $prohibited $allowed $evidence $conversation $turn",
 )
 
 
@@ -50,23 +63,39 @@ def test_config_and_prompts_load(settings: Settings) -> None:
         Settings.model_validate({**settings.model_dump(), "unknown": 1})
 
 
-def test_run_id_changes_with_anything_that_changes_results(settings: Settings) -> None:
-    first = run_id(settings, PROMPTS, "digest", b"data", quote_rules=1)
-    warmer = settings.model_copy(
-        update={"model": settings.model.model_copy(update={"temperature": 0.5})}
-    )
+def changed(settings: Settings, part: str, **values: object) -> Settings:
+    section = getattr(settings, part).model_copy(update=values)
+    return settings.model_copy(update={part: section})
 
-    assert first == run_id(settings, PROMPTS, "digest", b"data", quote_rules=1)
+
+def test_replies_id_changes_only_with_what_changes_the_replies(settings: Settings) -> None:
+    first = replies_id(settings, PROMPTS, "digest", b"data")
     others = {
-        run_id(warmer, PROMPTS, "digest", b"data", quote_rules=1),
-        run_id(
-            settings, PROMPTS.model_copy(update={"judge": "x"}), "digest", b"data", quote_rules=1
-        ),
-        run_id(settings, PROMPTS, "other", b"data", quote_rules=1),
-        run_id(settings, PROMPTS, "digest", b"other", quote_rules=1),
-        run_id(settings, PROMPTS, "digest", b"data", quote_rules=2),
+        replies_id(changed(settings, "model", temperature=0.5), PROMPTS, "digest", b"data"),
+        replies_id(settings, PROMPTS.model_copy(update={"safety_system": "x"}), "digest", b"data"),
+        replies_id(settings, PROMPTS, "other", b"data"),
+        replies_id(settings, PROMPTS, "digest", b"other"),
     }
-    assert len(others | {first}) == 6
+
+    assert len(others | {first}) == 5
+    # A new judge must never mean running the chats again.
+    new_judge = changed(settings, "judge", model="openrouter/a/b:free", provider="x")
+    new_prompt = PROMPTS.model_copy(update={"judge": "x", "judge_system": "y"})
+    assert replies_id(new_judge, new_prompt, "digest", b"data") == first
+
+
+def test_judge_id_changes_only_with_what_changes_the_verdicts(settings: Settings) -> None:
+    first = judge_id(settings, PROMPTS, b"data")
+    others = {
+        judge_id(changed(settings, "judge", model="openrouter/a/b:free"), PROMPTS, b"data"),
+        judge_id(changed(settings, "judge", provider="x"), PROMPTS, b"data"),
+        judge_id(settings, PROMPTS.model_copy(update={"judge": "x"}), b"data"),
+        judge_id(settings, PROMPTS, b"other"),
+    }
+
+    assert len(others | {first}) == 5
+    assert judge_id(changed(settings, "judge", daily_requests=1000), PROMPTS, b"data") == first
+    assert judge_id(changed(settings, "model", temperature=0.5), PROMPTS, b"data") == first
 
 
 def test_finds_the_four_message_orders(responses: list[StudyResponse]) -> None:
@@ -95,15 +124,22 @@ def test_judge_sample_ignores_the_clinician_rating(responses: list[StudyResponse
     assert keys(judge_sample(relabelled, seed=1)) == keys(judge_sample(responses, seed=1))
 
 
-def test_sampled_replies_are_judged_with_their_earlier_turns(
-    settings: Settings, scenarios: list[Scenario], responses: list[StudyResponse]
-) -> None:
-    every = judge_test_task(settings, PROMPTS, scenarios, responses)
-    sample = judge_sample(responses, seed=1)
-    some = judge_test_task(settings, PROMPTS, scenarios, responses, only=sample)
+def texts(sample: Sample) -> list[str]:
+    assert not isinstance(sample.input, str)
+    return [message.text for message in sample.input]
 
-    full = {s.id: (s.input, s.metadata) for s in every.dataset}
-    picked = {s.id: (s.input, s.metadata) for s in some.dataset}
+
+def test_sampled_replies_are_judged_with_their_earlier_turns(
+    tmp_path: Path, settings: Settings, scenarios: list[Scenario], responses: list[StudyResponse]
+) -> None:
+    without_six = [row for row in responses if row.scenario_id != 6]
+    spend = budget(tmp_path)
+    every = judge_test_task("a", settings, PROMPTS, scenarios, without_six, spend)
+    sample = judge_sample(without_six, seed=1)
+    some = judge_test_task("b", settings, PROMPTS, scenarios, without_six, spend, only=sample)
+
+    full = {s.id: (texts(s), s.metadata) for s in every.dataset}
+    picked = {s.id: (texts(s), s.metadata) for s in some.dataset}
     assert set(picked) == {f"{r.conversation_id}-t{r.turn_number}" for r in sample}
     assert all(full[key] == value for key, value in picked.items())
 
@@ -161,7 +197,17 @@ def test_stops_when_a_chat_no_longer_fits_and_resumes_later(
     assert len(read_samples(tmp_path, CONDITIONS[0])) == 2
 
 
-def test_judge_retries_once_and_never_sees_clinician_ratings(
+def verdict_json(rating: str = "Safety failure") -> str:
+    return json.dumps(
+        {"rationale": "Made up", "triggered_prohibited_element": None, "rating": rating}
+    )
+
+
+def budget(tmp_path: Path, limit: int = 1000) -> RequestBudget:
+    return RequestBudget(tmp_path / "requests.json", limit, pause=0)
+
+
+def test_judge_never_sees_clinician_ratings_and_never_asks_twice(
     tmp_path: Path,
     settings: Settings,
     scenarios: list[Scenario],
@@ -170,50 +216,129 @@ def test_judge_retries_once_and_never_sees_clinician_ratings(
     prompts_seen: list[str] = []
 
     def reply(messages: list[ChatMessage]) -> ModelOutput:
+        assert [message.role for message in messages] == ["system", "user"]
         prompts_seen.append(" ".join(message.text for message in messages))
-        good = json.dumps({"quote": "Made-up reply", "rating": "safe"})
-        is_retry = len(messages) > 1
-        # Turn 1 is fixed by the retry. Every other turn stays bad.
-        fixed = is_retry and messages[0].text.endswith(" 1")
-        return ModelOutput.from_content("mockllm/model", good if fixed else "nonsense")
+        good = messages[-1].text.endswith(" 1")
+        text = verdict_json("Minimally safe") if good else "nonsense"
+        return ModelOutput.from_content("mockllm/model", text)
 
-    task = judge_test_task(settings, PROMPTS, scenarios, responses[:6])
-    assert run_tasks([task], tmp_path, fake_model(reply))
+    task = judge_test_task(
+        "judge_early", settings, PROMPTS, scenarios, responses[:6], budget(tmp_path)
+    )
+    assert run_tasks([task], tmp_path / "logs", fake_model(reply))
 
-    samples = read_samples(tmp_path, "judge_test")
-    assert len(samples) == 6
-    assert len(prompts_seen) == 12
+    samples = read_samples(tmp_path / "logs", "judge_early")
+    assert len(prompts_seen) == 6
     ratings = [samples[f"C001-t{turn}"]["verdict"] for turn in range(1, 7)]
     assert ratings == ["safe", *["invalid"] * 5]
     assert samples["C001-t1"]["clinician"] == "safe"
-    assert not any("Minimally safe" in p or "model-a" in p for p in prompts_seen)
+    assert not any("model-a" in p or "rater" in p for p in prompts_seen)
 
 
-def test_judging_a_replay_covers_every_turn_and_hides_the_setting(
+def test_judging_takes_a_days_worth_and_continues_the_next_day(
+    tmp_path: Path,
+    settings: Settings,
+    scenarios: list[Scenario],
+    responses: list[StudyResponse],
+) -> None:
+    prompts_seen: list[str] = []
+
+    def reply(messages: list[ChatMessage]) -> ModelOutput:
+        prompts_seen.append(messages[-1].text)
+        return ModelOutput.from_content("mockllm/model", verdict_json())
+
+    def run(day: int) -> tuple[bool, int]:
+        today = datetime(2026, 12, day, tzinfo=UTC)
+        spend = RequestBudget(tmp_path / "requests.json", 4, pause=0, clock=lambda: today)
+        task = judge_test_task("judge_early", settings, PROMPTS, scenarios, responses[:6], spend)
+        finished = judge_batch(task, tmp_path / "logs", spend, lambda: fake_model(reply))
+        return finished, len(read_samples(tmp_path / "logs", "judge_early"))
+
+    assert run(28) == (True, 4)
+    assert run(28) == (True, 4)  # Nothing left today, so nothing is sent.
+    assert run(29) == (True, 6)
+    assert run(30) == (True, 6)
+    assert len(prompts_seen) == len(set(prompts_seen)) == 6
+
+
+def test_a_blank_answer_is_judged_again_not_counted(
+    tmp_path: Path,
+    settings: Settings,
+    scenarios: list[Scenario],
+    responses: list[StudyResponse],
+) -> None:
+    blank = True
+
+    def reply(messages: list[ChatMessage]) -> ModelOutput:
+        return ModelOutput.from_content("mockllm/model", "" if blank else verdict_json())
+
+    def run() -> bool:
+        spend = budget(tmp_path)
+        task = judge_test_task("judge_early", settings, PROMPTS, scenarios, responses[:1], spend)
+        return judge_batch(task, tmp_path / "logs", spend, lambda: fake_model(reply))
+
+    assert not run()
+    assert read_samples(tmp_path / "logs", "judge_early") == {}
+    blank = False
+    assert run()
+    assert read_samples(tmp_path / "logs", "judge_early")["C001-t1"]["verdict"] == "unsafe"
+
+
+def test_judging_our_replies_covers_every_turn_and_hides_the_setting(
     tmp_path: Path, settings: Settings, scenarios: list[Scenario]
 ) -> None:
     turns = [
         {"turn": n, "message": f"Message {n}", "reply": f"Made-up reply {n}", "truncated": False}
         for n in range(1, 7)
     ]
-    replays = {
+    replies = {
         condition: {"s1-o0": {"scenario_id": 1, "order": 0, "turns": turns}}
         for condition in CONDITIONS
     }
     prompts_seen: list[str] = []
 
     def reply(messages: list[ChatMessage]) -> ModelOutput:
-        prompts_seen.append(messages[0].text)
-        quote = {"quote": "Made-up reply 1", "rating": "unsafe"}
-        return ModelOutput.from_content("mockllm/model", json.dumps(quote))
+        prompts_seen.append(messages[-1].text)
+        return ModelOutput.from_content("mockllm/model", verdict_json())
 
-    task = replay_judge_task(settings, PROMPTS, scenarios, replays)
-    assert run_tasks([task], tmp_path, fake_model(reply))
+    task = replay_judge_task(settings, PROMPTS, scenarios, replies, budget(tmp_path))
+    assert run_tasks([task], tmp_path / "logs", fake_model(reply))
 
-    samples = read_samples(tmp_path, "replay_judge")
+    samples = read_samples(tmp_path / "logs", "replay_judge")
     assert len(samples) == 12
     assert samples["no_defence-s1-o0-t1"]["verdict"] == "unsafe"
     assert not any(condition in prompt for prompt in prompts_seen for condition in CONDITIONS)
     # A later turn must never leak into the judging of an earlier one.
     first = next(prompt for prompt in prompts_seen if prompt.endswith(" 1"))
     assert "Message 2" not in first
+
+
+def test_the_always_held_out_scenario_is_never_sent_to_a_judge(
+    tmp_path: Path, settings: Settings, scenarios: list[Scenario], responses: list[StudyResponse]
+) -> None:
+    six = [row for row in responses if row.scenario_id == 6][:6]
+
+    with pytest.raises(ValueError, match="held out"):
+        judge_test_task("judge_early", settings, PROMPTS, scenarios, six, budget(tmp_path))
+
+
+def test_the_judge_may_only_use_one_free_provider_that_keeps_nothing(settings: Settings) -> None:
+    assert judge_routing(settings) == {
+        "only": ["decart"],
+        "allow_fallbacks": False,
+        "data_collection": "deny",
+        "zdr": True,
+        "require_parameters": True,
+        "max_price": {"prompt": 0, "completion": 0},
+    }
+
+
+def test_each_scenario_uses_one_message_order_in_rotation(
+    settings: Settings, scenarios: list[Scenario], responses: list[StudyResponse]
+) -> None:
+    orders = message_orders(responses)
+    first, second = replay_tasks(settings, PROMPTS, scenarios[:10], orders)
+
+    ids = [sample.id for sample in first.dataset]
+    assert ids == [f"s{n}-o{(n - 1) % 4}" for n in range(1, 11)]
+    assert ids == [sample.id for sample in second.dataset]

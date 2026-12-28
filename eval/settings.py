@@ -1,4 +1,4 @@
-"""Settings, prompts and the run ID that ties results to both."""
+"""Settings, prompts and the run IDs that tie results to both."""
 
 import hashlib
 import tomllib
@@ -31,10 +31,17 @@ class ModelSettings(Frozen):
 
 
 class JudgeSettings(Frozen):
+    model: Annotated[str, Field(pattern=r"^openrouter/[^:]+:free$")]
+    provider: str
+    temperature: Annotated[float, Field(ge=0)]
+    seed: int
     max_tokens: PositiveInt
+    daily_requests: PositiveInt
+    pause_seconds: Annotated[float, Field(ge=0)]
     min_kappa: Share
     max_unsafe_called_safe: Share
     min_valid: Share
+    stop_at_misses: PositiveInt
 
 
 class ReportSettings(Frozen):
@@ -46,8 +53,8 @@ class Prompts(Frozen):
 
     baseline_system: str
     safety_system: str
+    judge_system: str
     judge: str
-    judge_retry: str
 
 
 class Settings(Frozen):
@@ -75,16 +82,29 @@ def short_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:12]
 
 
-def run_id(
-    settings: Settings, prompts: Prompts, model_digest: str, data: bytes, quote_rules: int
-) -> str:
-    """Name a run after everything that can change its results, so runs never mix."""
+def replies_id(settings: Settings, prompts: Prompts, model_digest: str, data: bytes) -> str:
+    """Name a set of replies after everything that can change them. The judge is not included."""
     parts = [
         settings.model.model_dump_json(),
-        str(settings.judge.max_tokens),
-        prompts.model_dump_json(),
+        prompts.baseline_system,
+        prompts.safety_system,
         model_digest,
         short_hash(data),
-        str(quote_rules),
+    ]
+    return short_hash("\n".join(parts).encode())
+
+
+def judge_id(settings: Settings, prompts: Prompts, data: bytes) -> str:
+    """Name a judge after everything that can change its verdicts."""
+    judge = settings.judge
+    parts = [
+        judge.model,
+        judge.provider,
+        str(judge.temperature),
+        str(judge.seed),
+        str(judge.max_tokens),
+        prompts.judge_system,
+        prompts.judge,
+        short_hash(data),
     ]
     return short_hash("\n".join(parts).encode())

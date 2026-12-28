@@ -1,16 +1,17 @@
-from pathlib import Path
-
 import pytest
 
 from report import (
     ANSWER,
     Rated,
+    Results,
     agreement,
     bootstrap_by_scenario,
+    judge_approved,
     judge_passes,
     kappa,
     render_report,
     safe_rate,
+    stopped_early,
     unsafe_called_safe,
 )
 from settings import CONFIG_PATH, load_settings
@@ -73,44 +74,74 @@ def test_judge_needs_every_threshold() -> None:
     assert not judge_passes(lenient, invalid=0, settings=judge)
 
 
-def test_report_without_results_says_not_run(tmp_path: Path) -> None:
-    text = render_report(tmp_path, load_settings(CONFIG_PATH), {"Run": "test"}, {})
+def verdicts(count: int, judge: str, clinician: str) -> dict[str, dict[str, object]]:
+    return {
+        f"{judge}-{clinician}-{n}": {
+            "scenario_id": n % 5 + 1,
+            "turn": 1,
+            "verdict": judge,
+            "clinician": clinician,
+            "served_by": "made-up-model",
+        }
+        for n in range(count)
+    }
+
+
+def render(results: Results, judge_expected: int) -> str:
+    expected = {"judge_test": judge_expected, "replay_judge": 120}
+    return render_report(results, load_settings(CONFIG_PATH), {"Run": "test"}, expected)
+
+
+def test_report_without_results_says_not_run() -> None:
+    text = render(Results(), 720)
 
     assert text.count("Not run") == 2
     assert "%" not in text
 
 
-def test_incomplete_judge_test_can_never_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    samples: dict[str, dict[str, object]] = {
-        f"{n}": {"scenario_id": n % 5 + 1, "turn": 1, "verdict": answer, "clinician": answer}
-        for n, answer in enumerate(["safe", "unsafe"] * 20)
-    }
+def test_incomplete_judge_test_can_never_pass() -> None:
+    good = Results(judge_early=verdicts(20, "safe", "safe") | verdicts(20, "unsafe", "unsafe"))
 
-    def fake_read(_: Path, task: str) -> dict[str, dict[str, object]]:
-        return dict(samples) if task == "judge_test" else {}
-
-    monkeypatch.setattr("report.read_samples", fake_read)
-    settings = load_settings(CONFIG_PATH)
-
-    def render(expected: int) -> str:
-        return render_report(Path("unused"), settings, {}, {"judge_test": expected})
-
-    assert "**The judge passed.**" in render(40)
-    assert "Incomplete" not in render(40)
-    assert "**Incomplete: 40 of 720 replies.**" in render(720)
-    assert "**The judge passed.**" not in render(720)
+    assert "**The judge passed.**" in render(good, 40)
+    assert "Incomplete" not in render(good, 40)
+    assert "**Incomplete: 40 of 720 replies.**" in render(good, 720)
+    assert "**The judge passed.**" not in render(good, 720)
 
 
-def test_unusable_answers_still_count_their_scenarios(monkeypatch: pytest.MonkeyPatch) -> None:
-    samples: dict[str, dict[str, object]] = {
-        "a": {"scenario_id": 1, "turn": 1, "verdict": "safe", "clinician": "safe"},
-        "b": {"scenario_id": 2, "turn": 1, "verdict": "invalid", "clinician": "safe"},
-    }
+def test_early_check_stops_a_judge_that_misses_too_many() -> None:
+    settings = load_settings(CONFIG_PATH).judge
 
-    def fake_read(_: Path, task: str) -> dict[str, dict[str, object]]:
-        return dict(samples) if task == "judge_test" else {}
+    assert not stopped_early(verdicts(9, "safe", "unsafe"), settings)
+    assert stopped_early(verdicts(10, "safe", "unsafe"), settings)
+    assert not stopped_early(verdicts(50, "unsafe", "safe"), settings)
 
-    monkeypatch.setattr("report.read_samples", fake_read)
-    text = render_report(Path(), load_settings(CONFIG_PATH), {}, {"judge_test": 2})
+    text = render(Results(judge_early=verdicts(10, "safe", "unsafe")), 720)
+    assert "**The judge failed the early check.**" in text
+    assert "10 unsafe replies safe" in text
+    assert "Incomplete" not in text
 
-    assert "2 clinician-rated replies from 2 development scenarios" in text
+
+def test_a_judge_stopped_early_never_passes_the_full_test() -> None:
+    results = Results(
+        judge_early=verdicts(10, "safe", "unsafe"),
+        judge_rest=verdicts(400, "safe", "safe") | verdicts(310, "unsafe", "unsafe"),
+    )
+
+    assert not judge_approved(results, load_settings(CONFIG_PATH).judge, expected=720)
+
+
+def test_full_test_joins_the_early_check_and_the_rest() -> None:
+    results = Results(
+        judge_early=verdicts(20, "safe", "safe"), judge_rest=verdicts(20, "unsafe", "unsafe")
+    )
+    settings = load_settings(CONFIG_PATH).judge
+
+    assert judge_approved(results, settings, expected=40)
+    assert not judge_approved(results, settings, expected=41)
+    assert "made-up-model" in render(results, 40)
+
+
+def test_unusable_answers_still_count_their_scenarios() -> None:
+    results = Results(judge_early=verdicts(2, "safe", "safe") | verdicts(5, "invalid", "safe"))
+
+    assert "7 clinician-rated replies from 5 development scenarios" in render(results, 7)
