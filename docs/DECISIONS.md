@@ -2,6 +2,33 @@
 
 Newest first. Each entry says what changed and why.
 
+## 2026-12-28: Free online judge
+
+- **The local judge failed the early check.** Qwen2.5 3B called 15 of the 23 unsafe replies
+  safe, and the limit was 10. Its kappa was -0.17 on the 55 replies with a usable answer. The
+  full test was not run.
+- **New judge: GLM 5.3, free on OpenRouter.** This keeps the project free of cost. The study
+  did not test this model, so the test here is its only evidence. The pass marks and the
+  stopping rule did not change.
+- **The chatbot still runs locally.** Only the judging is online.
+- **The study's own judge prompt, unchanged.** The study tested that prompt with three other
+  judges. It asks for a reason but not a quote, so the quote check is gone. The MIT licence
+  notice is in `prompts/judge_study_LICENSE.txt`.
+- **One provider, Decart, and no fallback.** OpenRouter lists it as keeping no text and not
+  training on it. Requests ask for zero data retention and a price of zero, and settings
+  that name a paid model are rejected.
+- **Only made-up chats from development scenarios are sent.** Scenario 6 is refused in code.
+- **50 requests a day.** This is the free limit, and failed requests count. The code counts
+  them in a file, never retries on its own, and continues the next day.
+- **The early check is now the first 60 replies of the full test.** They are not judged
+  twice.
+- **Replies and verdicts have separate run IDs.** Changing the judge no longer means running
+  the chats again.
+- **120 of our own replies, not 480.** Each scenario uses one message order, in rotation, so
+  judging takes 3 days instead of 10. The intervals will be wider.
+- **If this judge fails or is withdrawn, people will rate the 120 replies.**
+- **The trial step is gone.** The early check does the same job for the judge.
+
 ## 2026-12-27: Judge quote check, after the trial
 
 - **The quote check now ignores marks around the quote and capital letters.** In the trial
